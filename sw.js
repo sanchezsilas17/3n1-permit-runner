@@ -1,5 +1,5 @@
 /* 3N1 Permit Runner Pro — versioned offline cache */
-const CACHE = "n3-runner-pro-v1";
+const CACHE = "n3-runner-pro-v2";
 const ASSETS = [
   "./",
   "./index.html",

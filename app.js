@@ -55,6 +55,10 @@
     ["fencemasonry", "Fence (block or masonry wall)"],
     ["patio", "Patio / shade structure"],
     ["adu", "ADU / remodel"],
+    ["shed", "Shed / storage"],
+    ["carport", "Carport"],
+    ["pool", "Pool"],
+    ["concrete", "Driveway / concrete pad"],
     ["waterheater", "Water heater"],
     ["reroof", "Reroof"],
     ["hvac", "AC replacement"],
@@ -83,6 +87,8 @@
     fence: ["Completed permit application", "Plot plan with property lines", "Fence height, material, and length", "Gate locations", "Owner authorization"],
     patio: ["Completed permit application", "Site plan with setbacks", "Shade or patio dimensions", "Structural details if covered", "Owner authorization"],
     adu: ["Completed permit application", "Existing and proposed floor plans", "Site plan", "Owner information", "Contractor license if applicable"],
+    shed: ["Completed permit application", "Site plan with setbacks", "Shed size and height", "Owner authorization"],
+    pool: ["Completed permit application", "Site plan with pool and barrier", "Barrier / fence details", "Owner authorization"],
     roof: ["Completed permit application", "Roof plan", "Material / panel layout", "Electrical notes if solar", "Owner authorization"],
     food: ["Health permit application", "Menu or food list", "Floor or unit layout", "Commissary or kitchen approval if required", "Food handler cards"],
     ti: ["Completed permit application", "Existing and proposed floor plan", "Occupancy / use", "Contractor information", "Owner authorization"]
@@ -123,7 +129,7 @@
   var storageOK = true;
   var jobs = [];
   var settings = { cities: {}, lang: "en", feePresets: { simple: 125, corrections: 75, county: 150 } };
-  var state = { view: "home", job: null, quoteLang: "en", search: "", stage: "", city: "", edit: null, tool: "menu", planGrid: true, drawKit: "generic", drawOps: [], signJob: 0, scanJob: 0 };
+  var state = { view: "home", job: null, quoteLang: "en", search: "", stage: "", city: "", edit: null, tool: "menu", planGrid: true, drawKit: "generic", drawOps: [], signJob: 0, scanJob: 0, planJob: "", measureOn: false, measureA: null, measurePreview: null, measures: [], site: null, lotW: 60, lotH: 100, corner: false, street: "south", planView: { scale: 5, ox: 40, oy: 30 }, quickCat: "fence", fitFlash: false };
   var feeAuto = true;
 
   function readStore(k) { try { return localStorage.getItem(k); } catch (e) { storageOK = false; return null; } }
@@ -195,6 +201,7 @@
     if (!j.inspections) j.inspections = [];
     if (!j.docs) j.docs = {};
     if (!j.expenses) j.expenses = [];
+    if (j.sketch && typeof j.sketch !== "object") j.sketch = null;
     if (!j.paymentStatus) j.paymentStatus = payStatusOf(j);
     if (!j.createdAt) j.createdAt = new Date().toISOString();
     j.updatedAt = j.updatedAt || j.createdAt;
@@ -219,6 +226,8 @@
           settings.cities = s.cities || {};
           settings.lang = s.lang || "en";
           if (s.feePresets) settings.feePresets = s.feePresets;
+          if (s.planDraft) settings.planDraft = s.planDraft;
+          if (s.planJob != null) settings.planJob = s.planJob;
         }
       } catch (e) {}
     }
@@ -259,6 +268,8 @@
     if (type === "fence" || type === "fencemasonry") return DOC_LISTS.fence;
     if (type === "patio") return DOC_LISTS.patio;
     if (type === "adu") return DOC_LISTS.adu;
+    if (type === "shed" || type === "carport") return DOC_LISTS.shed;
+    if (type === "pool" || type === "concrete") return DOC_LISTS.pool;
     if (type === "reroof" || type.indexOf("solar") === 0) return DOC_LISTS.roof;
     if (type === "ti") return DOC_LISTS.ti;
     return DOC_LISTS.generic;
@@ -554,17 +565,23 @@
 
   function renderPlan() {
     var kit = DRAW_KITS[state.drawKit] || DRAW_KITS.generic;
-    var html = "<h2>Plan / site sketch</h2><p class='note'>Measure the room, sketch the planogram, then charge for the drawing.</p>";
-    html += "<label>Work type kit</label><select id='planType'>" + WORK_TYPES.map(function (w) { return "<option value='" + w[0] + "'>" + w[1] + "</option>"; }).join("") + "</select>";
+    var job = planJobRecord();
+    var html = "<h2>Plan / site sketch</h2><p class='note'>Pick the job, start a quick site plan, then measure on the sketch.</p>";
+    html += "<label>Job sketch</label><select id='planJob'><option value=''>Unsaved draft</option>" + jobs.map(function (j, i) { return "<option value='" + i + "'" + (String(state.planJob) === String(i) ? " selected" : "") + ">" + esc(j.customer) + " · " + esc(j.work || j.address) + "</option>"; }).join("") + "</select>";
+    html += "<div class='toolbar'><button class='ghost" + (state.measureOn ? " on" : "") + "' id='calcMeasure' type='button'>Measure</button><button class='ghost' id='clearMeasures' type='button'>Clear Measures</button><button class='ghost' id='doneMeasure' type='button'>Done</button></div>";
+    html += "<p id='measureOut' class='note'></p>";
+    html += "<div class='plan-stage'><div id='measureBanner' class='measure-banner hidden'>Measure ON — tap two points on the sketch</div><canvas class='plan' id='planPad' width='700' height='420'></canvas></div>";
+    html += "<div class='toolbar'><button class='ghost' id='fitSketch' type='button'>Fit Sketch</button><button class='ghost' id='fitAll' type='button'>Fit All</button><button class='ghost' id='lot60100' type='button'>60×100 Lot</button><button class='ghost' id='cornerLot' type='button'>Corner Lot</button><button class='ghost' id='flipStreet' type='button'>Rotate/Flip Street</button><button class='ghost' id='clearPlan' type='button'>Clear</button></div>";
+    html += "<p class='note' id='planStatus'></p>";
+    html += "<label>Quick sketch for this job</label><div class='cat-row' id='quickCats'></div><div class='preset-grid' id='quickPresets'></div>";
+    html += "<label>Work type kit</label><select id='planType'>" + WORK_TYPES.map(function (w) { return "<option value='" + w[0] + "'" + ((job && job.workType === w[0]) || (!job && false) ? " selected" : "") + ">" + w[1] + "</option>"; }).join("") + "</select>";
     html += "<label>Length, feet</label><input id='mLen' type='number' value='20' /><label>Width, feet</label><input id='mWid' type='number' value='12' />";
-    html += "<button class='ghost' id='calcMeasure'>Measure</button><p id='measureOut' class='note'></p>";
     html += "<label>Sketch fee</label><select id='planFee'><option value='150'>Measured sketch, $150</option><option value='250'>Planogram with fixture layout, $250</option><option value='400'>Measured drawing for a permit packet, $400</option></select>";
     html += "<h3 id='drawKitTitle'>" + esc(kit.title) + "</h3><p class='note' id='drawKitHint'>" + esc(kit.hint) + "</p>";
     html += "<div class='toolbar' id='stampBar'></div>";
-    html += "<canvas class='plan' id='planPad' width='700' height='420'></canvas>";
-    html += "<div class='toolbar'><button class='ghost' id='undoPlan'>Undo</button><button class='ghost' id='clearPlan'>Clear sketch</button><button class='ghost' id='gridPlan'>Grid</button><button class='ghost' id='exportPlan'>Export PNG</button></div>";
+    html += "<div class='toolbar'><button class='ghost' id='undoPlan' type='button'>Undo</button><button class='ghost' id='gridPlan' type='button'>Grid</button><button class='ghost' id='exportPlan' type='button'>Export PNG</button></div>";
     html += "<div id='drawChecklistBox'><label>Plan check</label><ul id='drawChecklist'></ul></div>";
-    html += "<button class='primary' id='savePlanFee'>Add drawing fee to receipt</button>";
+    html += "<button class='primary' id='savePlanFee' type='button'>Add drawing fee to receipt</button>";
     return html;
   }
 
@@ -844,21 +861,354 @@
     };
   }
 
+  var QUICK_CATS = [
+    { id: "fence", label: "Fence / Block Wall", types: ["fence", "fencemasonry"], presets: [
+      ["fence_rear_side", "Rear + Side Perimeter Fence"],
+      ["fence_front4", "Front 4ft Fence"],
+      ["fence_corner_block", "Corner Lot Block Wall"]
+    ]},
+    { id: "patio", label: "Patio Cover / Pergola", types: ["patio"], presets: [
+      ["patio_attached", "Attached Rear Patio Cover"],
+      ["patio_free", "Freestanding Shade Structure"]
+    ]},
+    { id: "adu", label: "ADU / Addition", types: ["adu"], presets: [
+      ["adu_detached", "Detached Backyard ADU"],
+      ["adu_garage", "Garage Conversion ADU"],
+      ["adu_addition", "Rear Room Addition"]
+    ]},
+    { id: "shed", label: "Shed / Carport", types: ["shed", "carport"], presets: [
+      ["shed_storage", "Detached Storage Shed"],
+      ["carport_side", "Side-Yard Carport"]
+    ]},
+    { id: "solar", label: "Solar / Reroof", types: ["solar5", "solar10", "solar15", "reroof"], presets: [
+      ["solar_array", "Roof Solar Array w/ Fire Setbacks"]
+    ]},
+    { id: "pool", label: "Pool / Concrete", types: ["pool", "concrete"], presets: [
+      ["pool_barrier", "Backyard Pool w/ 5ft Barrier Fence"],
+      ["concrete_pad", "Driveway / Concrete Pad"]
+    ]}
+  ];
+
+  function planJobRecord() {
+    if (state.planJob === "" || state.planJob == null) return null;
+    return jobs[Number(state.planJob)] || null;
+  }
+  function categoryForType(type) {
+    var hit = QUICK_CATS.filter(function (c) { return c.types.indexOf(type) !== -1; })[0];
+    return hit ? hit.id : (state.quickCat || "fence");
+  }
+  function fmtFeet(ft) {
+    ft = Math.max(0, Number(ft) || 0);
+    var whole = Math.floor(ft + 1e-6);
+    var inches = Math.round((ft - whole) * 12);
+    if (inches === 12) { whole += 1; inches = 0; }
+    var dec = Math.round(ft * 10) / 10;
+    return dec + " ft · " + whole + "'-" + inches + '"';
+  }
+  function toCanvas(p) {
+    return { x: state.planView.ox + p.x * state.planView.scale, y: state.planView.oy + p.y * state.planView.scale };
+  }
+  function toWorld(p) {
+    var s = state.planView.scale || 1;
+    return { x: (p.x - state.planView.ox) / s, y: (p.y - state.planView.oy) / s };
+  }
+  function distFt(a, b) {
+    var dx = b.x - a.x, dy = b.y - a.y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function baseSite(opts) {
+    opts = opts || {};
+    var w = opts.w || state.lotW || 60;
+    var h = opts.h || state.lotH || 100;
+    var street = opts.street || state.street || "south";
+    var corner = opts.corner != null ? opts.corner : state.corner;
+    var items = [
+      { t: "lot", x: 0, y: 0, w: w, h: h },
+      { t: "street", side: street, label: "Street" },
+      { t: "north", x: w - 8, y: 8 },
+      { t: "house", x: 16, y: 36, w: 28, h: 26, label: "House", edit: true },
+      { t: "callout", x: 3, y: 3, text: "Rear setback 5 ft" },
+      { t: "callout", x: 3, y: h - 10, text: "Front setback 15 ft" }
+    ];
+    if (corner) items.push({ t: "street", side: street === "south" ? "east" : "south", label: "Side street" });
+    return { lotW: w, lotH: h, corner: !!corner, street: street, items: items, preset: opts.preset || "" };
+  }
+
+  function buildPreset(id) {
+    var site = baseSite({ preset: id, corner: id === "fence_corner_block" });
+    var items = site.items;
+    if (id === "fence_rear_side") {
+      items.push({ t: "fence", pts: [[3, 3], [57, 3], [57, 78], [3, 78], [3, 3]], label: "Rear + side fence" });
+      items.push({ t: "dim", a: { x: 3, y: 3 }, b: { x: 57, y: 3 } });
+    } else if (id === "fence_front4") {
+      items.push({ t: "fence", pts: [[4, 88], [56, 88]], label: "Front 4 ft fence" });
+      items.push({ t: "callout", x: 18, y: 84, text: "Front fence 4 ft high" });
+    } else if (id === "fence_corner_block") {
+      site.corner = true;
+      items.push({ t: "street", side: "east", label: "Side street" });
+      items.push({ t: "fence", pts: [[3, 3], [57, 3], [57, 97], [3, 97], [3, 3]], label: "Corner block wall" });
+      items.push({ t: "callout", x: 30, y: 8, text: "Visibility triangle" });
+    } else if (id === "patio_attached") {
+      items.push({ t: "struct", x: 16, y: 62, w: 28, h: 14, label: "Patio cover 28x14", edit: true });
+    } else if (id === "patio_free") {
+      items.push({ t: "struct", x: 18, y: 68, w: 22, h: 16, label: "Shade 22x16", edit: true });
+    } else if (id === "adu_detached") {
+      items.push({ t: "struct", x: 14, y: 8, w: 24, h: 20, label: "ADU 24x20", edit: true });
+    } else if (id === "adu_garage") {
+      items.push({ t: "struct", x: 38, y: 70, w: 18, h: 20, label: "Garage ADU", edit: true });
+    } else if (id === "adu_addition") {
+      items.push({ t: "struct", x: 16, y: 62, w: 20, h: 12, label: "Addition 20x12", edit: true });
+    } else if (id === "shed_storage") {
+      items.push({ t: "struct", x: 6, y: 8, w: 12, h: 10, label: "Shed 12x10", edit: true });
+    } else if (id === "carport_side") {
+      items.push({ t: "struct", x: 44, y: 40, w: 12, h: 22, label: "Carport 12x22", edit: true });
+    } else if (id === "solar_array") {
+      items[3] = { t: "house", x: 14, y: 28, w: 32, h: 36, label: "Roof", edit: true };
+      items.push({ t: "struct", x: 18, y: 34, w: 24, h: 16, label: "Solar array", edit: true });
+      items.push({ t: "callout", x: 14, y: 24, text: "Fire setback 3 ft" });
+    } else if (id === "pool_barrier") {
+      items.push({ t: "struct", x: 16, y: 68, w: 28, h: 16, label: "Pool 28x16", edit: true });
+      items.push({ t: "fence", pts: [[12, 64], [48, 64], [48, 90], [12, 90], [12, 64]], label: "5 ft barrier" });
+    } else if (id === "concrete_pad") {
+      items.push({ t: "struct", x: 20, y: 78, w: 16, h: 20, label: "Drive / pad", edit: true });
+    }
+    return site;
+  }
+
+  function sketchPayload() {
+    return {
+      space: "world",
+      drawKit: state.drawKit,
+      drawOps: state.drawOps,
+      measures: state.measures,
+      site: state.site,
+      lotW: state.lotW,
+      lotH: state.lotH,
+      corner: state.corner,
+      street: state.street,
+      grid: state.planGrid,
+      view: state.planView,
+      len: Number((document.getElementById("mLen") || {}).value) || 20,
+      wid: Number((document.getElementById("mWid") || {}).value) || 12
+    };
+  }
+  function applySketch(sk) {
+    if (!sk) return false;
+    state.drawKit = sk.drawKit || state.drawKit;
+    state.drawOps = sk.drawOps || [];
+    state.measures = sk.measures || [];
+    state.site = sk.site || null;
+    state.lotW = sk.lotW || 60;
+    state.lotH = sk.lotH || 100;
+    state.corner = !!sk.corner;
+    state.street = sk.street || "south";
+    if (sk.grid != null) state.planGrid = sk.grid;
+    if (sk.view) state.planView = sk.view;
+    if (document.getElementById("mLen") && sk.len) document.getElementById("mLen").value = sk.len;
+    if (document.getElementById("mWid") && sk.wid) document.getElementById("mWid").value = sk.wid;
+    return true;
+  }
+  function persistSketch() {
+    var payload = sketchPayload();
+    var job = planJobRecord();
+    if (job) {
+      job.sketch = payload;
+      job.updatedAt = new Date().toISOString();
+    } else {
+      settings.planDraft = payload;
+    }
+    settings.planJob = state.planJob;
+    save();
+  }
+  function loadSketchForCurrentPlanJob() {
+    var job = planJobRecord();
+    var sk = job && job.sketch ? job.sketch : (!job ? settings.planDraft : null);
+    if (sk) applySketch(sk);
+    else if (!state.site) {
+      state.site = baseSite();
+      state.measures = [];
+      state.drawOps = [];
+    }
+    var type = job && job.workType ? job.workType : "";
+    state.quickCat = categoryForType(type);
+    if (type && document.getElementById("planType")) document.getElementById("planType").value = type;
+  }
+
+  function sketchBounds() {
+    var minX = -8, minY = -8, maxX = (state.lotW || 60) + 10, maxY = (state.lotH || 100) + 10;
+    function eat(x, y) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
+    (state.site && state.site.items || []).forEach(function (it) {
+      if (it.x != null) eat(it.x, it.y);
+      if (it.w != null) eat(it.x + it.w, it.y + it.h);
+      (it.pts || []).forEach(function (pt) { eat(pt[0], pt[1]); });
+      if (it.a) { eat(it.a.x, it.a.y); eat(it.b.x, it.b.y); }
+    });
+    state.drawOps.forEach(function (o) {
+      if (o.t === "stamp") { eat(o.x, o.y); eat(o.x + o.w, o.y + o.h); }
+      (o.pts || []).forEach(function (p) { eat(p.x, p.y); });
+    });
+    state.measures.forEach(function (m) { eat(m.a.x, m.a.y); eat(m.b.x, m.b.y); });
+    return { x: minX, y: minY, w: Math.max(8, maxX - minX), h: Math.max(8, maxY - minY) };
+  }
+  function fitSketch(feedback) {
+    var plan = document.getElementById("planPad");
+    if (!plan) return;
+    var b = sketchBounds();
+    var pad = 36;
+    var scale = Math.min((plan.width - pad * 2) / b.w, (plan.height - pad * 2) / b.h);
+    state.planView.scale = scale;
+    state.planView.ox = (plan.width - b.w * scale) / 2 - b.x * scale;
+    state.planView.oy = (plan.height - b.h * scale) / 2 - b.y * scale;
+    drawRoom();
+    if (feedback) {
+      var btn = document.getElementById("fitSketch");
+      if (btn) { btn.classList.add("flash"); setTimeout(function () { btn.classList.remove("flash"); }, 700); }
+      var st = document.getElementById("planStatus");
+      if (st) st.textContent = "Sketch fitted and centered.";
+      toast("Sketch fitted");
+    }
+    persistSketch();
+  }
+
+  function setMeasureMode(on) {
+    state.measureOn = !!on;
+    if (!on) { state.measureA = null; state.measurePreview = null; state._awaitB = false; }
+    var btn = document.getElementById("calcMeasure");
+    if (btn) btn.classList.toggle("on", state.measureOn);
+    var banner = document.getElementById("measureBanner");
+    if (banner) {
+      banner.classList.toggle("hidden", !state.measureOn);
+      banner.textContent = state.measureA ? "Measure ON — tap Point B" : "Measure ON — tap two points on the sketch";
+    }
+    drawRoom();
+  }
+  function addMeasure(a, b) {
+    if (!a || !b) return;
+    if (distFt(a, b) < 0.2) return;
+    state.measures.push({ a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y } });
+    state.measureA = null;
+    state.measurePreview = null;
+    state._awaitB = false;
+    var banner = document.getElementById("measureBanner");
+    if (banner && state.measureOn) banner.textContent = "Measure ON — tap two points on the sketch";
+    var out = document.getElementById("measureOut");
+    if (out) out.textContent = "Measured " + fmtFeet(distFt(a, b));
+    drawRoom();
+    persistSketch();
+  }
+
+  function renderQuickSketch() {
+    var cats = document.getElementById("quickCats");
+    var box = document.getElementById("quickPresets");
+    if (!cats || !box) return;
+    cats.innerHTML = "";
+    QUICK_CATS.forEach(function (c) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "ghost" + (state.quickCat === c.id ? " on" : "");
+      b.textContent = c.label;
+      b.onclick = function () { state.quickCat = c.id; renderQuickSketch(); };
+      cats.appendChild(b);
+    });
+    var cat = QUICK_CATS.filter(function (c) { return c.id === state.quickCat; })[0] || QUICK_CATS[0];
+    box.innerHTML = "";
+    cat.presets.forEach(function (p) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "ghost";
+      b.dataset.preset = p[0];
+      b.textContent = p[1];
+      b.onclick = function () { applyPreset(p[0]); };
+      box.appendChild(b);
+    });
+  }
+  function applyPreset(id) {
+    state.site = buildPreset(id);
+    state.lotW = state.site.lotW;
+    state.lotH = state.site.lotH;
+    state.corner = state.site.corner;
+    state.street = state.site.street;
+    state.drawOps = [];
+    state.measures = [];
+    fitSketch(true);
+    var st = document.getElementById("planStatus");
+    if (st) st.textContent = "Starter site plan loaded. Tap a structure to edit its size.";
+  }
+
   function bindPlan() {
+    if ((state.planJob === "" || state.planJob == null) && settings.planJob != null && settings.planJob !== "") state.planJob = String(settings.planJob);
+    if ((state.planJob === "" || state.planJob == null) && state.job != null) state.planJob = String(state.job);
+    if ((state.planJob === "" || state.planJob == null) && jobs.length) state.planJob = "0";
+    var jobSel = document.getElementById("planJob");
+    if (jobSel) {
+      jobSel.value = state.planJob === "" || state.planJob == null ? "" : String(state.planJob);
+      jobSel.onchange = function () {
+        persistSketch();
+        state.planJob = jobSel.value;
+        state.site = null;
+        loadSketchForCurrentPlanJob();
+        render();
+      };
+    }
+    loadSketchForCurrentPlanJob();
     var type = document.getElementById("planType");
-    type.onchange = function () { setDrawKit(type.value); };
+    type.onchange = function () { setDrawKit(type.value); persistSketch(); };
     setDrawKit(type.value);
-    document.getElementById("calcMeasure").onclick = drawRoom;
-    document.getElementById("undoPlan").onclick = function () { state.drawOps.pop(); drawRoom(); };
-    document.getElementById("clearPlan").onclick = function () { state.drawOps = []; drawRoom(); };
-    document.getElementById("gridPlan").onclick = function () { state.planGrid = !state.planGrid; drawRoom(); };
+    renderQuickSketch();
+    document.getElementById("calcMeasure").onclick = function () { setMeasureMode(!state.measureOn); };
+    document.getElementById("clearMeasures").onclick = function () {
+      state.measures = [];
+      state.measureA = null;
+      state.measurePreview = null;
+      drawRoom();
+      persistSketch();
+      toast("Measures cleared");
+    };
+    document.getElementById("doneMeasure").onclick = function () { setMeasureMode(false); persistSketch(); };
+    document.getElementById("fitSketch").onclick = function () { fitSketch(true); };
+    document.getElementById("fitAll").onclick = function () { fitSketch(true); };
+    document.getElementById("lot60100").onclick = function () {
+      state.lotW = 60; state.lotH = 100;
+      state.site = baseSite({ w: 60, h: 100, preset: state.site && state.site.preset });
+      if (state.site.preset) state.site = buildPreset(state.site.preset);
+      fitSketch(true);
+    };
+    document.getElementById("cornerLot").onclick = function () {
+      state.corner = !state.corner;
+      if (!state.site) state.site = baseSite();
+      state.site.corner = state.corner;
+      if (state.corner) state.site.items.push({ t: "street", side: "east", label: "Side street" });
+      fitSketch(true);
+    };
+    document.getElementById("flipStreet").onclick = function () {
+      var order = ["south", "west", "north", "east"];
+      state.street = order[(order.indexOf(state.street) + 1) % order.length];
+      if (state.site) {
+        state.site.street = state.street;
+        state.site.items.forEach(function (it) { if (it.t === "street" && it.label === "Street") it.side = state.street; });
+      }
+      fitSketch(true);
+    };
+    document.getElementById("undoPlan").onclick = function () {
+      if (state.measures.length) state.measures.pop();
+      else state.drawOps.pop();
+      drawRoom(); persistSketch();
+    };
+    document.getElementById("clearPlan").onclick = function () {
+      state.drawOps = []; state.measures = []; state.site = baseSite();
+      fitSketch(false); persistSketch();
+    };
+    document.getElementById("gridPlan").onclick = function () { state.planGrid = !state.planGrid; drawRoom(); persistSketch(); };
     document.getElementById("exportPlan").onclick = function () {
+      drawRoom();
       var a = document.createElement("a");
       a.href = document.getElementById("planPad").toDataURL("image/png");
       a.download = "3N1-plan.png";
       a.click();
     };
     document.getElementById("savePlanFee").onclick = function () {
+      persistSketch();
       var fee = document.getElementById("planFee").value;
       state.tool = "pay";
       setView("tools");
@@ -866,16 +1216,17 @@
         var rFee = document.getElementById("rFee");
         var rWork = document.getElementById("rWork");
         if (rFee) rFee.value = fee;
-        if (rWork) rWork.value = document.getElementById("planFee") ? "Drawing fee" : "Drawing fee";
+        if (rWork) rWork.value = "Drawing fee";
         toast("Drawing fee ready on Pay");
       }, 0);
     };
+    fitSketch(false);
     bindPlanCanvas();
   }
 
   function setDrawKit(type) {
     var key = DRAW_MAP[type] || "generic";
-    if (key !== state.drawKit) { state.drawKit = key; state.drawOps = []; }
+    if (key !== state.drawKit) state.drawKit = key;
     var kit = DRAW_KITS[state.drawKit];
     var title = document.getElementById("drawKitTitle");
     if (title) title.textContent = kit.title;
@@ -900,12 +1251,90 @@
     drawRoom();
   }
 
-  function stampSize(st) { return st[2] === "outline" ? [150, 70] : st[2] === "line" ? [100, 28] : [96, 44]; }
+  function stampSize(st) { return st[2] === "outline" ? [12, 6] : st[2] === "line" ? [10, 3] : [9, 5]; }
   function addStamp(st) {
     var n = state.drawOps.filter(function (o) { return o.t === "stamp"; }).length;
     var sz = stampSize(st);
-    state.drawOps.push({ t: "stamp", k: st[0], label: st[1], shape: st[2], w: sz[0], h: sz[1], x: 60 + (n % 5) * 120, y: 60 + Math.floor(n / 5) % 5 * 56 });
+    state.drawOps.push({ t: "stamp", k: st[0], label: st[1], shape: st[2], w: sz[0], h: sz[1], x: 8 + (n % 4) * 12, y: 10 + Math.floor(n / 4) * 8 });
     drawRoom();
+    persistSketch();
+  }
+
+  function drawMeasure(pctx, a, b, preview) {
+    var A = toCanvas(a), B = toCanvas(b);
+    pctx.save();
+    pctx.strokeStyle = preview ? "#9a5b1a" : "#9b1c1c";
+    pctx.fillStyle = "#9b1c1c";
+    pctx.lineWidth = 3;
+    pctx.beginPath(); pctx.moveTo(A.x, A.y); pctx.lineTo(B.x, B.y); pctx.stroke();
+    pctx.beginPath(); pctx.arc(A.x, A.y, 5, 0, 6.2832); pctx.fill();
+    pctx.beginPath(); pctx.arc(B.x, B.y, 5, 0, 6.2832); pctx.fill();
+    var label = fmtFeet(distFt(a, b));
+    pctx.font = "bold 16px sans-serif";
+    pctx.fillStyle = "#fff";
+    var mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2 - 8;
+    var tw = pctx.measureText(label).width;
+    pctx.fillRect(mx - tw / 2 - 4, my - 16, tw + 8, 20);
+    pctx.fillStyle = "#9b1c1c";
+    pctx.fillText(label, mx - tw / 2, my);
+    pctx.restore();
+  }
+
+  function drawSite(pctx) {
+    var site = state.site;
+    if (!site) return;
+    (site.items || []).forEach(function (it) {
+      pctx.save();
+      if (it.t === "lot") {
+        var a = toCanvas({ x: it.x, y: it.y });
+        pctx.setLineDash([8, 6]); pctx.strokeStyle = "#1c2430"; pctx.lineWidth = 3;
+        pctx.strokeRect(a.x, a.y, it.w * state.planView.scale, it.h * state.planView.scale);
+        pctx.setLineDash([]);
+        pctx.fillStyle = "#5d6672"; pctx.font = "14px sans-serif";
+        pctx.fillText("Property line", a.x + 8, a.y + 16);
+      } else if (it.t === "street") {
+        pctx.fillStyle = "#2f5d8c"; pctx.font = "bold 14px sans-serif";
+        var label = it.label || "Street";
+        if (it.side === "south") { var p = toCanvas({ x: site.lotW / 2 - 4, y: site.lotH + 4 }); pctx.fillText(label, p.x, p.y); }
+        else if (it.side === "north") { var p2 = toCanvas({ x: site.lotW / 2 - 4, y: -2 }); pctx.fillText(label, p2.x, p2.y); }
+        else if (it.side === "east") { var p3 = toCanvas({ x: site.lotW + 1, y: site.lotH / 2 }); pctx.fillText(label, p3.x, p3.y); }
+        else { var p4 = toCanvas({ x: -2, y: site.lotH / 2 }); pctx.fillText(label, Math.max(4, p4.x - 40), p4.y); }
+      } else if (it.t === "north") {
+        var n = toCanvas({ x: it.x, y: it.y });
+        pctx.strokeStyle = "#1c2430"; pctx.fillStyle = "#1c2430"; pctx.lineWidth = 2;
+        pctx.beginPath(); pctx.moveTo(n.x, n.y + 16); pctx.lineTo(n.x, n.y - 10); pctx.stroke();
+        pctx.fillText("N", n.x - 4, n.y - 14);
+      } else if (it.t === "house" || it.t === "struct") {
+        var r = toCanvas({ x: it.x, y: it.y });
+        pctx.fillStyle = it.t === "house" ? "rgba(47,93,140,0.12)" : "rgba(176,141,74,0.18)";
+        pctx.strokeStyle = it.t === "house" ? "#2f5d8c" : "#b08d4a";
+        pctx.lineWidth = 2;
+        pctx.fillRect(r.x, r.y, it.w * state.planView.scale, it.h * state.planView.scale);
+        pctx.strokeRect(r.x, r.y, it.w * state.planView.scale, it.h * state.planView.scale);
+        pctx.fillStyle = "#1c2430"; pctx.font = "13px sans-serif";
+        pctx.fillText(it.label || "", r.x + 4, r.y + 16);
+        pctx.fillText(Math.round(it.w) + "x" + Math.round(it.h) + " ft", r.x + 4, r.y + 32);
+      } else if (it.t === "fence") {
+        pctx.strokeStyle = "#1c2430"; pctx.lineWidth = 4; pctx.beginPath();
+        (it.pts || []).forEach(function (pt, n) {
+          var c = toCanvas({ x: pt[0], y: pt[1] });
+          if (n) pctx.lineTo(c.x, c.y); else pctx.moveTo(c.x, c.y);
+        });
+        pctx.stroke();
+        if (it.pts && it.pts[0]) {
+          var f = toCanvas({ x: it.pts[0][0], y: it.pts[0][1] });
+          pctx.fillStyle = "#1c2430"; pctx.font = "13px sans-serif";
+          pctx.fillText(it.label || "Fence", f.x + 6, f.y - 6);
+        }
+      } else if (it.t === "callout") {
+        var c = toCanvas({ x: it.x, y: it.y });
+        pctx.fillStyle = "#2f5d8c"; pctx.font = "12px sans-serif";
+        pctx.fillText(it.text, c.x, c.y);
+      } else if (it.t === "dim") {
+        drawMeasure(pctx, it.a, it.b, false);
+      }
+      pctx.restore();
+    });
   }
 
   function drawRoom() {
@@ -914,7 +1343,7 @@
     var pctx = plan.getContext("2d");
     var L = Number((document.getElementById("mLen") || {}).value) || 0;
     var W = Number((document.getElementById("mWid") || {}).value) || 0;
-    var kit = DRAW_KITS[state.drawKit] || DRAW_KITS.generic;
+    pctx.setTransform(1, 0, 0, 1, 0, 0);
     pctx.fillStyle = "#fff";
     pctx.fillRect(0, 0, plan.width, plan.height);
     if (state.planGrid) {
@@ -922,75 +1351,144 @@
       for (var x = 0; x < plan.width; x += 20) { pctx.beginPath(); pctx.moveTo(x, 0); pctx.lineTo(x, plan.height); pctx.stroke(); }
       for (var y = 0; y < plan.height; y += 20) { pctx.beginPath(); pctx.moveTo(0, y); pctx.lineTo(plan.width, y); pctx.stroke(); }
     }
-    pctx.strokeStyle = "#1c2430"; pctx.lineWidth = 4; pctx.strokeRect(40, 40, 620, 300);
-    pctx.font = "22px sans-serif"; pctx.fillStyle = "#1c2430";
-    pctx.fillText(L + " ft", 300, 30); pctx.fillText(W + " ft", 8, 190);
-    drawTemplate(pctx, kit.tpl);
+    drawSite(pctx);
     state.drawOps.forEach(function (o) {
       if (o.t === "stamp") { drawStamp(pctx, o); return; }
-      pctx.save(); pctx.strokeStyle = "#1c2430"; pctx.lineWidth = 4; pctx.beginPath();
-      o.pts.forEach(function (p, n) { if (n) pctx.lineTo(p.x, p.y); else pctx.moveTo(p.x, p.y); });
+      pctx.save(); pctx.strokeStyle = "#1c2430"; pctx.lineWidth = 3; pctx.beginPath();
+      (o.pts || []).forEach(function (p, n) {
+        var c = toCanvas(p);
+        if (n) pctx.lineTo(c.x, c.y); else pctx.moveTo(c.x, c.y);
+      });
       pctx.stroke(); pctx.restore();
     });
+    state.measures.forEach(function (m) { drawMeasure(pctx, m.a, m.b, false); });
+    if (state.measureA && state.measurePreview) drawMeasure(pctx, state.measureA, state.measurePreview, true);
     var out = document.getElementById("measureOut");
-    if (out) out.textContent = L + " ft by " + W + " ft. Area " + Math.round(L * W) + " sq ft. Wall length " + Math.round(2 * (L + W)) + " ft.";
-  }
-
-  function drawTemplate(pctx, tpl) {
-    pctx.save();
-    pctx.strokeStyle = "#2f5d8c"; pctx.fillStyle = "#5d6672"; pctx.lineWidth = 2; pctx.font = "16px sans-serif";
-    if (tpl === "lot") { pctx.setLineDash([10, 6]); pctx.strokeRect(40, 40, 620, 300); pctx.setLineDash([]); pctx.fillText("Property line", 300, 58); pctx.strokeRect(80, 80, 540, 220); }
-    else if (tpl === "closet") { pctx.strokeRect(200, 40, 300, 300); }
-    else if (tpl === "roof") { pctx.beginPath(); pctx.moveTo(60, 320); pctx.lineTo(60, 120); pctx.lineTo(350, 50); pctx.lineTo(640, 120); pctx.lineTo(640, 320); pctx.closePath(); pctx.stroke(); }
-    else if (tpl === "truck") { pctx.strokeRect(120, 100, 460, 160); }
-    else if (tpl === "booth") { pctx.strokeRect(150, 80, 400, 220); }
-    pctx.restore();
+    if (out && !state.measures.length) out.textContent = L + " ft by " + W + " ft. Area " + Math.round(L * W) + " sq ft. Lot " + state.lotW + "x" + state.lotH + " ft.";
+    else if (out && state.measures.length) {
+      var last = state.measures[state.measures.length - 1];
+      out.textContent = state.measures.length + " measure" + (state.measures.length === 1 ? "" : "s") + " · last " + fmtFeet(distFt(last.a, last.b));
+    }
   }
 
   function drawStamp(pctx, o) {
+    var a = toCanvas({ x: o.x, y: o.y });
+    var w = o.w * state.planView.scale, h = o.h * state.planView.scale;
     pctx.save();
-    pctx.lineWidth = 3; pctx.strokeStyle = "#2f5d8c"; pctx.fillStyle = "rgba(47,93,140,0.12)";
-    if (o.shape === "circle") { pctx.beginPath(); pctx.arc(o.x + o.w / 2, o.y + o.h / 2, Math.min(o.w, o.h) / 2, 0, 6.2832); pctx.fill(); pctx.stroke(); }
-    else if (o.shape === "line") { pctx.beginPath(); pctx.moveTo(o.x, o.y + o.h / 2); pctx.lineTo(o.x + o.w, o.y + o.h / 2); pctx.stroke(); }
-    else if (o.shape === "outline") { pctx.setLineDash([8, 6]); pctx.strokeRect(o.x, o.y, o.w, o.h); }
-    else { pctx.fillRect(o.x, o.y, o.w, o.h); pctx.strokeRect(o.x, o.y, o.w, o.h); }
+    pctx.lineWidth = 2; pctx.strokeStyle = "#2f5d8c"; pctx.fillStyle = "rgba(47,93,140,0.12)";
+    if (o.shape === "circle") { pctx.beginPath(); pctx.arc(a.x + w / 2, a.y + h / 2, Math.min(w, h) / 2, 0, 6.2832); pctx.fill(); pctx.stroke(); }
+    else if (o.shape === "line") { pctx.beginPath(); pctx.moveTo(a.x, a.y + h / 2); pctx.lineTo(a.x + w, a.y + h / 2); pctx.stroke(); }
+    else if (o.shape === "outline") { pctx.setLineDash([8, 6]); pctx.strokeRect(a.x, a.y, w, h); }
+    else { pctx.fillRect(a.x, a.y, w, h); pctx.strokeRect(a.x, a.y, w, h); }
     pctx.setLineDash([]);
-    pctx.fillStyle = "#1c2430"; pctx.font = "14px sans-serif";
-    pctx.fillText(o.label, o.x + 2, o.shape === "line" ? o.y + o.h / 2 - 6 : o.y + o.h / 2 + 5);
+    pctx.fillStyle = "#1c2430"; pctx.font = "12px sans-serif";
+    pctx.fillText(o.label, a.x + 2, a.y + h / 2 + 4);
     pctx.restore();
+  }
+
+  function hitStruct(world) {
+    var items = (state.site && state.site.items) || [];
+    for (var n = items.length - 1; n >= 0; n--) {
+      var it = items[n];
+      if ((it.t === "house" || it.t === "struct") && world.x >= it.x && world.x <= it.x + it.w && world.y >= it.y && world.y <= it.y + it.h) return it;
+    }
+    return null;
   }
 
   function bindPlanCanvas() {
     var plan = document.getElementById("planPad");
     if (!plan) return;
+    plan.style.touchAction = "none";
     var planning = false, dragOp = null, dragDX = 0, dragDY = 0, curStroke = null;
+    var measureDrag = null, startCanvas = null, moved = false;
     function planPos(e) {
       var r = plan.getBoundingClientRect();
-      var t = e.touches ? e.touches[0] : e;
-      return { x: (t.clientX - r.left) * (plan.width / (r.width || plan.width)), y: (t.clientY - r.top) * (plan.height / (r.height || plan.height)) };
+      var src = e.touches && e.touches[0] ? e.touches[0] : (e.changedTouches && e.changedTouches[0] ? e.changedTouches[0] : e);
+      return { x: (src.clientX - r.left) * (plan.width / (r.width || plan.width)), y: (src.clientY - r.top) * (plan.height / (r.height || plan.height)) };
     }
-    function stampAt(p) {
+    function stampAt(world) {
       for (var n = state.drawOps.length - 1; n >= 0; n--) {
         var o = state.drawOps[n];
-        if (o.t === "stamp" && p.x >= o.x && p.x <= o.x + o.w && p.y >= o.y - 8 && p.y <= o.y + o.h + 8) return o;
+        if (o.t === "stamp" && world.x >= o.x && world.x <= o.x + o.w && world.y >= o.y && world.y <= o.y + o.h) return o;
       }
       return null;
     }
-    plan.onpointerdown = function (e) {
-      plan.setPointerCapture(e.pointerId);
-      var p = planPos(e), hit = stampAt(p);
-      if (hit) { dragOp = hit; dragDX = p.x - hit.x; dragDY = p.y - hit.y; return; }
-      planning = true; curStroke = { t: "stroke", pts: [p] }; state.drawOps.push(curStroke);
-    };
-    plan.onpointermove = function (e) {
-      var p = planPos(e);
-      if (dragOp) { dragOp.x = p.x - dragDX; dragOp.y = p.y - dragDY; drawRoom(); return; }
+    function down(e) {
+      if (e.cancelable) e.preventDefault();
+      try { plan.setPointerCapture(e.pointerId); } catch (err) {}
+      var canvasPt = planPos(e);
+      var world = toWorld(canvasPt);
+      startCanvas = canvasPt; moved = false;
+      if (state.measureOn) {
+        measureDrag = { a: world, b: world };
+        state.measurePreview = world;
+        if (!state.measureA) state.measureA = world;
+        drawRoom();
+        return;
+      }
+      var hit = stampAt(world);
+      if (hit) { dragOp = hit; dragDX = world.x - hit.x; dragDY = world.y - hit.y; return; }
+      planning = true; curStroke = { t: "stroke", pts: [world] }; state.drawOps.push(curStroke);
+    }
+    function move(e) {
+      if (e.cancelable) e.preventDefault();
+      var canvasPt = planPos(e);
+      var world = toWorld(canvasPt);
+      if (startCanvas && (Math.abs(canvasPt.x - startCanvas.x) > 6 || Math.abs(canvasPt.y - startCanvas.y) > 6)) moved = true;
+      if (state.measureOn && measureDrag) {
+        measureDrag.b = world;
+        state.measurePreview = world;
+        if (!state.measureA) state.measureA = measureDrag.a;
+        drawRoom();
+        return;
+      }
+      if (dragOp) { dragOp.x = world.x - dragDX; dragOp.y = world.y - dragDY; drawRoom(); return; }
       if (!planning) return;
-      curStroke.pts.push(p); drawRoom();
-    };
-    function planUp() { planning = false; dragOp = null; if (curStroke && curStroke.pts.length < 2) state.drawOps.pop(); curStroke = null; }
-    plan.onpointerup = planUp;
-    plan.onpointerleave = planUp;
+      curStroke.pts.push(world); drawRoom();
+    }
+    function up(e) {
+      var canvasPt = planPos(e);
+      var world = toWorld(canvasPt);
+      if (state.measureOn) {
+        if (measureDrag && moved && distFt(measureDrag.a, world) >= 0.4) {
+          addMeasure(measureDrag.a, world);
+        } else if (state._awaitB && state.measureA) {
+          addMeasure(state.measureA, world);
+        } else {
+          state.measureA = world;
+          state._awaitB = true;
+          state.measurePreview = null;
+          var banner = document.getElementById("measureBanner");
+          if (banner) banner.textContent = "Measure ON — tap Point B";
+          var out = document.getElementById("measureOut");
+          if (out) out.textContent = "Point A set. Tap Point B.";
+          drawRoom();
+        }
+        measureDrag = null;
+        return;
+      }
+      if (!state.measureOn && !moved) {
+        var hit = hitStruct(world);
+        if (hit && hit.edit) {
+          var nw = prompt("Width in feet", String(hit.w));
+          if (nw != null) {
+            var nh = prompt("Depth in feet", String(hit.h));
+            if (nh != null) { hit.w = Number(nw) || hit.w; hit.h = Number(nh) || hit.h; hit.label = (hit.label || "Structure").split(" ")[0] + " " + hit.w + "x" + hit.h; }
+          }
+        }
+      }
+      planning = false; dragOp = null;
+      if (curStroke && curStroke.pts.length < 2) state.drawOps.pop();
+      curStroke = null;
+      drawRoom();
+      persistSketch();
+    }
+    plan.onpointerdown = down;
+    plan.onpointermove = move;
+    plan.onpointerup = up;
+    plan.onpointercancel = up;
+    plan.addEventListener("touchstart", function (e) { if (e.cancelable) e.preventDefault(); }, { passive: false });
+    plan.addEventListener("touchmove", function (e) { if (e.cancelable) e.preventDefault(); }, { passive: false });
   }
 
   function bindTools() {
