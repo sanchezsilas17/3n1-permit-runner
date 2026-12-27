@@ -1,0 +1,17 @@
+{
+  "name": "3N1 Permit Runner Pro",
+  "short_name": "3N1 Runner",
+  "description": "Field app for Erica Sanchez, 3N1 Permit Runner, Calipatria, Imperial Valley.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f4efe6",
+  "theme_color": "#1c2430",
+  "lang": "en",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
